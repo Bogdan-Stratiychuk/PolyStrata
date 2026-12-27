@@ -527,6 +527,16 @@ mod tests {
         assert_eq!((found.len(), found[0].snippet.as_str()), (1, "S"));
     }
 
+    /// The saved key, end to end. Prints counts only, never the key.
+    #[test]
+    #[ignore]
+    fn saved_key_searches_and_reads_pages() {
+        let key = load_key();
+        assert!(!key.is_empty(), "no TinyFish key saved");
+        let (context, found) = research_tinyfish(&key, "Rust egui latest release").unwrap();
+        println!("sources: {}, pages read: {}, chars: {}", found.len(), context.matches("Page text:").count(), context.len());
+    }
+
     #[test]
     fn config_becomes_a_model() {
         let cfg = serde_json::json!({"model_name": "m", "args": ["--max-context", "262144"], "port": 8081});
