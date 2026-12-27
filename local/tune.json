@@ -1,6 +1,6 @@
 {
   "qwen4exp": {
-    "--max-context": "262144",
+    "--max-context": "131072",
     "--kv": "q8_0",
     "--conversation-cache-mib": "4096",
     "--conversation-cache-min-free-mib": "2048",
