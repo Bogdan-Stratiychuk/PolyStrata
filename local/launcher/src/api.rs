@@ -6,7 +6,9 @@ use std::os::windows::{io::AsRawHandle, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -79,6 +81,26 @@ pub fn models(root: &Path) -> Vec<Model> {
 
 pub fn server_log(root: &Path) -> PathBuf {
     root.join("terminal/launcher-server.log")
+}
+
+/// True for the first launcher only. A second start brings the first one's window forward instead.
+/// The mutex is never closed: Windows frees it when the process ends, crash included.
+pub fn single_instance() -> bool {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    unsafe {
+        CreateMutexW(std::ptr::null(), 0, wide("Local\\PolyStrataLauncher").as_ptr());
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return true;
+        }
+        let window = FindWindowW(std::ptr::null(), wide("PolyStrata").as_ptr());
+        if !window.is_null() {
+            if IsIconic(window) != 0 {
+                ShowWindow(window, SW_RESTORE);
+            }
+            SetForegroundWindow(window);
+        }
+        false
+    }
 }
 
 /// A started server inside a job object: when the last handle closes (stop, exit, crash or Task Manager), Windows

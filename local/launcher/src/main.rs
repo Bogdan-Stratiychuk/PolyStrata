@@ -772,6 +772,9 @@ mod tests {
 }
 
 fn main() -> eframe::Result {
+    if !api::single_instance() {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([960.0, 680.0]).with_min_inner_size([720.0, 520.0]),
         ..Default::default()
