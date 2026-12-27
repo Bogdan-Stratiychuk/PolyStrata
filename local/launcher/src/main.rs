@@ -133,8 +133,11 @@ struct App {
 fn poll(ctx: egui::Context, live: Arc<Mutex<Live>>, port: Arc<AtomicU16>) {
     loop {
         let port = port.load(Ordering::Relaxed);
-        let metrics = api::get(port, "/metrics");
         let status = api::get(port, "/status");
+        let metrics = api::get(port, "/metrics").map(|mut m| {
+            api::normalize(&mut m, status.as_ref().unwrap_or(&Value::Null));
+            m
+        });
         let changed = {
             let mut live = live.lock().unwrap();
             let was_up = live.up;
@@ -459,6 +462,7 @@ impl App {
         let state = now["state"].as_str().unwrap_or("");
         let count = |v: &Value| number(v.as_f64(), "");
         ui.label(RichText::new(match state {
+            "reading" if now["prompt_read"].is_null() => format!("Читає запит: {} токенів, {}", count(&now["prompt_total"]), number(now["elapsed_s"].as_f64(), " с")),
             "reading" => format!("Читає запит: {} з {} токенів, {}", count(&now["prompt_read"]), count(&now["prompt_total"]), number(now["elapsed_s"].as_f64(), " с")),
             "generating" => format!("Пише відповідь: {} з {} токенів, {}", count(&now["generated"]), count(&now["max_tokens"]), number(now["elapsed_s"].as_f64(), " с")),
             _ => "Вільна, чекає на запит".into(),

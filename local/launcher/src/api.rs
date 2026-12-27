@@ -22,6 +22,8 @@ pub struct Model {
     pub context: u64,
     pub port: u16,
     pub python: PathBuf,
+    /// Set for a `basalt-*.json` config: basalt.exe serves its own `.basalt` pack, without PolyStrata's server.
+    pub basalt: Option<(PathBuf, PathBuf, Vec<String>)>,
 }
 
 /// The checkout the exe lives in: the nearest ancestor holding terminal/serve/server.py.
@@ -57,6 +59,9 @@ pub fn parse_model(config: &Path, cfg: &Value, root: &Path) -> Option<Model> {
         context: flag(args, "--max-context").and_then(|v| v.parse().ok()).unwrap_or(0),
         port: cfg["port"].as_u64().unwrap_or(8080) as u16,
         python: python_for(cfg, root),
+        basalt: cfg["basalt_exe"].as_str().zip(cfg["pack"].as_str()).map(|(exe, pack)| {
+            (exe.into(), pack.into(), args.iter().filter_map(|a| a.as_str().map(str::to_string)).collect())
+        }),
         id,
     })
 }
@@ -68,7 +73,7 @@ pub fn models(root: &Path) -> Vec<Model> {
         .filter_map(|e| Some(e.ok()?.path()))
         .filter(|p| {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            name.starts_with("strata-") && name.ends_with(".json")
+            (name.starts_with("strata-") || name.starts_with("basalt-")) && name.ends_with(".json")
         })
         .filter_map(|p| {
             let cfg = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
@@ -143,10 +148,19 @@ fn hidden(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 pub fn start(root: &Path, model: &Model) -> std::io::Result<Server> {
     let log = std::fs::File::create(server_log(root))?;
-    let mut child = hidden(&model.python)
-        .arg(root.join("terminal/serve/server.py"))
-        .args(["--engine", "strata", "--config"])
-        .arg(&model.config)
+    let mut command = match &model.basalt {
+        Some((exe, pack, args)) => {
+            let mut c = hidden(exe);
+            c.arg("serve").arg(pack).args(args).args(["--alias", &model.id]);
+            c
+        }
+        None => {
+            let mut c = hidden(&model.python);
+            c.arg(root.join("terminal/serve/server.py")).args(["--engine", "strata", "--config"]).arg(&model.config);
+            c
+        }
+    };
+    let mut child = command
         .args(["--port", &model.port.to_string()])
         .current_dir(root.join("terminal"))
         .env("PYTHONIOENCODING", "utf-8")
@@ -187,6 +201,37 @@ pub fn base_url(port: u16) -> String {
 
 pub fn get(port: u16, path: &str) -> Option<Value> {
     ureq::get(&(base_url(port) + path)).timeout(Duration::from_secs(3)).call().ok()?.into_json().ok()
+}
+
+/// Basalt's `/metrics` under the names the monitor reads (PolyStrata's). PolyStrata's own reply has no
+/// `hardware.gpus` list and passes through unchanged.
+pub fn normalize(m: &mut Value, status: &Value) {
+    let gpu = m["hardware"]["gpus"][0].clone();
+    if !gpu.is_object() {
+        return;
+    }
+    for (to, from) in [("gpu_util", "util"), ("gpu_temp", "temp"), ("gpu_power", "power"), ("gpu_mem_used", "mem_used"), ("gpu_mem_total", "mem_total"), ("gpu_pcie_rx_mb", "pcie_rx_mb")] {
+        m["hardware"][to] = gpu[from].clone();
+    }
+    let (mut offered, mut accepted) = (0, 0);
+    for r in m["requests"].as_array_mut().into_iter().flatten() {
+        if let Some((all, reused)) = r["prompt_tokens"].as_u64().zip(r["reused"].as_u64()) {
+            r["prompt_read"] = all.saturating_sub(reused).into();
+        }
+        r["first_engine_token_s"] = r["ttft_s"].clone();
+        offered += r["drafts_offered"].as_u64().unwrap_or(0);
+        accepted += r["drafts_accepted"].as_u64().unwrap_or(0);
+    }
+    if m["totals"].is_object() {
+        m["totals"]["prompt_tokens"] = m["totals"]["prompt"].clone();
+        m["totals"]["output_tokens"] = m["totals"]["written"].clone();
+        m["totals"]["drafts_offered"] = offered.into(); // of the listed requests: Basalt keeps no total
+        m["totals"]["drafts_accepted"] = accepted.into();
+    }
+    if m["live"].is_object() {
+        m["live"]["prompt_total"] = m["live"]["prompt_tokens"].clone();
+        m["live"]["max_tokens"] = status["max_tokens"].clone();
+    }
 }
 
 /// One streamed answer. `piece(text, is_thinking)` returns false to stop.
@@ -517,7 +562,7 @@ mod tests {
         let server = start(&root, &model).unwrap();
         let up = (0..80).any(|_| {
             std::thread::sleep(Duration::from_secs(3));
-            get(model.port, "/metrics").is_some()
+            get(model.port, "/health").is_some_and(|h| h["loaded"] != false) && get(model.port, "/metrics").is_some()
         });
         let found = research("", "Rust egui crate latest version");
         assert_eq!(tinyfish_search("wrong-key", "x").err().as_deref(), Some("TinyFish не прийняв ключ"));
@@ -539,6 +584,8 @@ mod tests {
         assert!(get(model.port, "/metrics").is_none(), "server survived stop");
         let left = hidden("tasklist").args(["/FI", "IMAGENAME eq strata-poly.exe"]).output().unwrap();
         assert!(!String::from_utf8_lossy(&left.stdout).contains("strata-poly.exe"), "engine survived stop");
+        let left = hidden("tasklist").args(["/FI", "IMAGENAME eq basalt.exe"]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&left.stdout).contains("basalt.exe"), "basalt survived stop");
     }
 
     #[test]
@@ -560,9 +607,20 @@ mod tests {
     }
 
     #[test]
+    fn basalt_metrics_are_renamed() {
+        let mut m = json!({"hardware": {"gpus": [{"util": 84}]}, "requests": [{"prompt_tokens": 1000, "reused": 400, "ttft_s": 0.5}], "totals": {"written": 7}});
+        normalize(&mut m, &Value::Null);
+        assert_eq!((&m["hardware"]["gpu_util"], &m["requests"][0]["prompt_read"], &m["totals"]["output_tokens"]), (&json!(84), &json!(600), &json!(7)));
+    }
+
+    #[test]
     fn config_becomes_a_model() {
         let cfg = serde_json::json!({"model_name": "m", "args": ["--max-context", "262144"], "port": 8081});
         let model = parse_model(Path::new("strata-m.json"), &cfg, Path::new(".")).unwrap();
         assert_eq!((model.name.as_str(), model.context, model.port), ("m", 262144, 8081));
+        assert!(model.basalt.is_none());
+        let cfg = serde_json::json!({"model_name": "b", "basalt_exe": "basalt.exe", "pack": "b.basalt", "args": ["--kv", "int8"]});
+        let model = parse_model(Path::new("basalt-b.json"), &cfg, Path::new(".")).unwrap();
+        assert_eq!(model.basalt.unwrap().2, ["--kv", "int8"]);
     }
 }

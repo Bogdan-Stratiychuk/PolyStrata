@@ -27,3 +27,19 @@ cargo build --release
 Run `local/launcher/target/release/polystrata-launcher.exe`. It lists `terminal/strata-*.json`; closing it, or a crash, ends
 the model and engine it started. A TinyFish API key (Settings tab, kept in `%APPDATA%\PolyStrata`) switches web search to
 TinyFish. `cargo test --release -- --include-ignored` also starts the model for real and searches the web.
+
+## Basalt у лончері
+
+Лончер також запускає [Basalt](https://github.com/jesdga95/basalt): покладіть у `terminal/` файл `basalt-<назва>.json`
+(з вашими шляхами, у git його не додавайте):
+
+```json
+{
+  "model_name": "my-model",
+  "display_name": "Basalt · My model",
+  "basalt_exe": "C:\\path\\to\\basalt\\bin\\basalt.exe",
+  "pack": "C:\\path\\to\\model.basalt",
+  "args": ["--kv", "int8", "--max-context", "131072", "--adapt-decay", "0.98", "--adapt-swaps", "32"],
+  "port": 8080
+}
+```
