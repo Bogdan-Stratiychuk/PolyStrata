@@ -7,7 +7,6 @@ use eframe::egui::{self, vec2, Color32, CornerRadius, FontFamily, FontId, RichTe
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,6 +30,7 @@ enum Tab {
     Monitor,
     Chat,
     Connect,
+    Settings,
 }
 
 #[derive(Default)]
@@ -59,7 +59,7 @@ struct App {
     root: Option<PathBuf>,
     models: Vec<api::Model>,
     selected: usize,
-    child: Option<Child>,
+    server: Option<api::Server>,
     started: Instant,
     error: String,
     tab: Tab,
@@ -71,6 +71,8 @@ struct App {
     think: bool,
     search: bool,
     check: String,
+    key: String,
+    key_note: Arc<Mutex<String>>,
     shot: Option<String>,
 }
 
@@ -251,13 +253,14 @@ impl App {
             Ok("monitor") => Tab::Monitor,
             Ok("chat") => Tab::Chat,
             Ok("connect") => Tab::Connect,
+            Ok("settings") => Tab::Settings,
             _ => Tab::Models,
         };
         Self {
             root,
             models,
             selected: 0,
-            child: None,
+            server: None,
             started: Instant::now(),
             error: String::new(),
             tab,
@@ -269,14 +272,43 @@ impl App {
             think: false,
             search: false,
             check: String::new(),
+            key: api::load_key(),
+            key_note: Default::default(),
             shot: std::env::var("POLYSTRATA_SHOT").ok(),
         }
     }
 
-    fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            api::stop(&mut child);
-        }
+    fn settings_tab(&mut self, ui: &mut egui::Ui) {
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Пошук TinyFish").size(16.0));
+            ui.label(muted("Вставте свій API-ключ. Він зберігається в %APPDATA%\\PolyStrata\\launcher.json на цьому ПК і не потрапляє в репозиторій."));
+            ui.hyperlink_to("Отримати ключ на agent.tinyfish.ai/api-keys", "https://agent.tinyfish.ai/api-keys");
+            ui.add(egui::TextEdit::singleline(&mut self.key).password(true).hint_text("API-ключ").desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                if ui.add(primary("Зберегти й перевірити")).clicked() {
+                    self.key = self.key.trim().to_string();
+                    let saved = api::save_key(&self.key);
+                    let (key, note, ctx) = (self.key.clone(), self.key_note.clone(), ui.ctx().clone());
+                    *note.lock().unwrap() = match &saved {
+                        Ok(()) if key.is_empty() => "Ключ прибрано: пошук піде через DuckDuckGo та Bing.".into(),
+                        Ok(()) => "Збережено, перевіряю…".into(),
+                        Err(e) => format!("Не вдалося зберегти: {e}"),
+                    };
+                    if saved.is_ok() && !key.is_empty() {
+                        std::thread::spawn(move || {
+                            let text = match api::tinyfish_search(&key, "TinyFish") {
+                                Ok(found) => format!("Ключ працює, результатів: {}.", found.len()),
+                                Err(e) => e,
+                            };
+                            *note.lock().unwrap() = text;
+                            ctx.request_repaint();
+                        });
+                    }
+                }
+                ui.label(RichText::new(self.key_note.lock().unwrap().as_str()).color(SECOND));
+            });
+        });
     }
 
     fn models_tab(&mut self, ui: &mut egui::Ui, up: bool) {
@@ -287,10 +319,10 @@ impl App {
         if self.models.is_empty() {
             ui.label("У terminal/ немає конфігів strata-*.json. Створіть: python local/local.py config <конфіг від setup>");
         }
-        let running = self.child.is_some() || up;
+        let running = self.server.is_some() || up;
         for i in 0..self.models.len() {
             let model = self.models[i].clone();
-            let mine = self.selected == i && self.child.is_some();
+            let mine = self.selected == i && self.server.is_some();
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -301,7 +333,7 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if mine {
                             if ui.button("Зупинити").clicked() {
-                                self.stop();
+                                self.server = None;
                             }
                             ui.label(RichText::new(if up { "Працює" } else { "Завантажується" }).color(if up { ACCENT } else { SECOND }));
                         } else if ui.add_enabled(!running, primary("Запустити")).clicked() {
@@ -310,7 +342,7 @@ impl App {
                             self.error.clear();
                             self.started = Instant::now();
                             match api::start(&root, &model) {
-                                Ok(child) => self.child = Some(child),
+                                Ok(server) => self.server = Some(server),
                                 Err(e) => self.error = format!("Не вдалося запустити: {e}"),
                             }
                         }
@@ -318,15 +350,20 @@ impl App {
                 });
             });
         }
-        if up && self.child.is_none() {
-            ui.label(muted("Сервер уже запущений не з лончера: монітор і чат працюють, зупинити його можна там, де запускали."));
-        } else if self.child.is_some() && !up {
+        if up && self.server.is_none() {
+            ui.horizontal(|ui| {
+                ui.label(muted("Сервер уже запущений не з лончера: закриття вікна його не зупинить."));
+                if ui.button("Зупинити його").clicked() {
+                    self.error = api::stop_external(self.port.load(Ordering::Relaxed)).err().unwrap_or_default();
+                }
+            });
+        } else if self.server.is_some() && !up {
             ui.label(muted(format!("Перший запуск триває хвилину-дві. Минуло {} с.", self.started.elapsed().as_secs())));
         }
         if !self.error.is_empty() {
             ui.label(RichText::new(&self.error).color(BAD).monospace());
         }
-        ui.label(muted("Коли вікно лончера закрити, запущена ним модель зупиниться."));
+        ui.label(muted("Коли вікно лончера закрити, запущена ним модель і рушій зупиняться."));
     }
 
     fn monitor_tab(&self, ui: &mut egui::Ui, live: &Live) {
@@ -407,13 +444,15 @@ impl App {
         drop(chat);
         self.cancel.store(false, Ordering::Relaxed);
         let (ctx, state, cancel) = (ctx.clone(), self.chat.clone(), self.cancel.clone());
-        let (port, think, search) = (self.port.load(Ordering::Relaxed), self.think, self.search);
+        let (port, think, search, key) = (self.port.load(Ordering::Relaxed), self.think, self.search, self.key.clone());
         std::thread::spawn(move || {
             let mut messages = history;
             let mut content = question.clone();
             if search {
-                match api::research(&question) {
-                    Ok((context, found)) => {
+                let mut warning = String::new();
+                match api::research(&key, &question) {
+                    Ok((context, found, note)) => {
+                        warning = note;
                         content = format!("{context}\nQuestion: {question}");
                         if let Some(answer) = state.lock().unwrap().messages.last_mut() {
                             answer.sources = found.into_iter().map(|f| (f.title, f.url)).collect();
@@ -421,7 +460,7 @@ impl App {
                     }
                     Err(e) => content = format!("{question}\n\n(The web search failed: {e}. Say that you could not search.)"),
                 }
-                state.lock().unwrap().note.clear();
+                state.lock().unwrap().note = warning;
                 ctx.request_repaint();
             }
             messages.push(json!({"role": "user", "content": content}));
@@ -438,7 +477,9 @@ impl App {
             };
             let mut chat = state.lock().unwrap();
             chat.busy = false;
-            chat.note = result.err().map(|e| format!("Помилка: {e}")).unwrap_or_default();
+            if let Err(e) = result {
+                chat.note = format!("Помилка: {e}");
+            }
             drop(chat);
             ctx.request_repaint();
         });
@@ -479,7 +520,7 @@ impl App {
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
             let chat = self.chat.lock().unwrap();
             if chat.messages.is_empty() {
-                ui.label(muted("Коротке запитання до локальної моделі. З пошуком запит іде в DuckDuckGo або Bing, відповідь пише модель."));
+                ui.label(muted("Коротке запитання до локальної моделі. З пошуком запит іде в TinyFish (ключ у «Налаштуваннях») або в DuckDuckGo чи Bing."));
             }
             for message in &chat.messages {
                 let fill = if message.user { RAISED } else { SURFACE };
@@ -539,14 +580,14 @@ fn save_ppm(path: &str, image: &egui::ColorImage) {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if let Some(status) = self.child.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
+        if let Some(status) = self.server.as_mut().and_then(|s| s.child.try_wait().ok().flatten()) {
             let log = self.root.as_deref().and_then(|r| std::fs::read_to_string(api::server_log(r)).ok()).unwrap_or_default();
             let mut tail: Vec<&str> = log.lines().rev().take(6).collect();
             tail.reverse();
             self.error = format!("Сервер завершився ({status}):\n{}", tail.join("\n"));
-            self.child = None;
+            self.server = None;
         }
-        if self.child.is_some() {
+        if self.server.is_some() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
         if let Some(path) = self.shot.clone() {
@@ -569,7 +610,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("PolyStrata").size(20.0));
                 ui.add_space(16.0);
-                for (tab, label) in [(Tab::Models, "Моделі"), (Tab::Monitor, "Монітор"), (Tab::Chat, "Чат"), (Tab::Connect, "Підключення")] {
+                for (tab, label) in [(Tab::Models, "Моделі"), (Tab::Monitor, "Монітор"), (Tab::Chat, "Чат"), (Tab::Connect, "Підключення"), (Tab::Settings, "Налаштування")] {
                     ui.selectable_value(&mut self.tab, tab, label);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -586,11 +627,12 @@ impl eframe::App for App {
             }
             Tab::Chat => self.chat_tab(ui, up),
             Tab::Connect => self.connect_tab(ui, up),
+            Tab::Settings => self.settings_tab(ui),
         });
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.stop();
+        self.server = None;
     }
 }
 

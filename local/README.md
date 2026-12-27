@@ -24,5 +24,6 @@ cd local/launcher
 cargo build --release
 ```
 
-Run `local/launcher/target/release/polystrata-launcher.exe`. It lists `terminal/strata-*.json`; closing it stops
-the model it started. `cargo test --release -- --include-ignored` also starts the model for real and searches the web.
+Run `local/launcher/target/release/polystrata-launcher.exe`. It lists `terminal/strata-*.json`; closing it, or a crash, ends
+the model and engine it started. A TinyFish API key (Settings tab, kept in `%APPDATA%\PolyStrata`) switches web search to
+TinyFish. `cargo test --release -- --include-ignored` also starts the model for real and searches the web.
