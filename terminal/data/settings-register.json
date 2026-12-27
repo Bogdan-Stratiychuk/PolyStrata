@@ -47799,6 +47799,40 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_POLY_BCO_MULTI_WAVE",
+   "backends": [
+    "cuda-hip",
+    "metal"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/main.cpp",
+     "line": 323,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "poly-engine",
+   "note": "Default OFF (0); set =1/true/on/yes to admit long multi-sequence BCO batches exceeding a single engine.max_read() pass (up to 4 * max_read total rows) and slice lead + followers across balanced window-aligned waves.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_POLY_BCO_NO_SPLIT_MARK",
    "backends": [
     "cuda-hip",
@@ -48852,9 +48886,9 @@
    "since": null,
    "last_commit": null,
    "last_date": null,
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Default OFF opt-in (exploratory, Gate-0-measured): enable AVX-512 VNNI+VBMI fast 2-plane/4-plane register-resident LUT and parallel sign parity kernels for IQ3_XXS (m>=1) and IQ3_S (m>=2) in engine/src/poly/cpu_iq3_fast_avx512.cpp (0-ULP parity vs cpu_iq8_dot_rows_avx2; also disabled by STRATA_POLY_CPU_IQ8=0).",
+   "note": "AVX-512 VNNI+VBMI fast 2-plane/4-plane register-resident LUT and parallel sign parity kernels for IQ3_XXS (m>=1) and IQ3_S (m>=2) in engine/src/poly/cpu_iq3_fast_avx512.cpp (0-ULP parity vs cpu_iq8_dot_rows_avx2; also disabled by STRATA_POLY_CPU_IQ8=0). Default ON on verified sm120-8g-wddm-32g (when CPU has AVX-512 VNNI+VBMI) under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -49175,7 +49209,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 980,
+     "line": 982,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -49194,9 +49228,42 @@
    "since": null,
    "last_commit": null,
    "last_date": null,
-   "status": "research",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Opt-in default-OFF async RingStagePipe cold-expert staging on aside_ + stagers_ (alone=true) during CUDA token-aggregated MoE prefill. Scoped strictly to RingStagePipe (no effect when STRATA_POLY_CUDA_AGG_RING_STAGE=0).",
+   "note": "Async RingStagePipe cold-expert staging on aside_ + stagers_ (alone=true) during CUDA token-aggregated MoE prefill (scoped strictly to RingStagePipe). Default ON on verified sm120-8g-wddm-32g under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_CUDA_AGG_BCO",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/cuda_moe_agg.hpp",
+     "line": 131,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "poly",
+   "note": "Default OFF (0); set =1/true/on/yes to enable CUDA/HIP token-aggregated MoE prefill (cuda_moe_agg) for multi-sequence BCO co-read passes.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -49546,7 +49613,7 @@
    "last_date": null,
    "status": "rollback",
    "owner": "cuda/poly",
-   "note": "Batch CUDA sequence KV/state copies (copy_seq_many) during coalesced shared-prefix fanout with a single stream synchronization (CUDA-only; engine/src/poly/engine.cpp). Default ON on verified sm120-96g-linux under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
+   "note": "Batch CUDA sequence KV/state copies (copy_seq_many) during coalesced shared-prefix fanout with a single stream synchronization (CUDA-only; engine/src/poly/engine.cpp). Default ON on verified sm120-96g-linux and sm89-24g-linux-resident under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -49989,7 +50056,7 @@
    "doc_mentions": [],
    "status": "rollback",
    "owner": "poly",
-   "note": "Device-indirect whole-step CUDA Graph cache keys eliminating per-slot graph rebuilds (compatible with KV CoW via cow_mode in append_indirect_step_wkey). Default ON on verified sm120-96g-linux under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
+   "note": "Device-indirect whole-step CUDA Graph cache keys eliminating per-slot graph rebuilds (compatible with KV CoW via cow_mode in append_indirect_step_wkey). Default ON on verified sm120-96g-linux and sm89-24g-linux-resident under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -50017,7 +50084,7 @@
    "doc_mentions": [],
    "status": "rollback",
    "owner": "cuda/poly",
-   "note": "CUDA VMM zero-copy 2-segment Copy-on-Write KV prefix slabs on Qwen4 (--kv-grow with VMM) for --kv q8_0 (uniform-QSA layers) and --kv nvfp4 (QSA and dense layers including blk.40 MTP draft), including STRATA_POLY_IDX_POOL_FP16=1 (fails closed on fp16/q4_0/ring/BasinKV). Default ON on verified sm120-96g-linux under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
+   "note": "CUDA VMM zero-copy 2-segment Copy-on-Write KV prefix slabs on Qwen4 (--kv-grow with VMM) for --kv q8_0 (uniform-QSA layers) and --kv nvfp4 (QSA and dense layers including blk.40 MTP draft), including STRATA_POLY_IDX_POOL_FP16=1 (fails closed on fp16/q4_0/ring/BasinKV). Default ON on verified sm120-96g-linux and sm89-24g-linux-resident under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -50116,7 +50183,7 @@
    "last_date": null,
    "status": "rollback",
    "owner": "poly",
-   "note": "1/true/on: CUDA SM80+ 0-ULP IQ3_S SWAR + mma.sync.m16n8k32 INT8 Tensor Core fused MoE prefill kernels (independent run_gu / run_dn for cached by_at path, plus run_gu / run_dn_scatter fused weighted atomicAdd scatter in cuda_moe_rows_agg; always inactive on HIP/Metal/SYCL/<sm_80; engine/src/poly/moe_iq3s_tc.cu). Default ON on verified sm120-8g-wddm-32g under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
+   "note": "1/true/on: CUDA SM80+ 0-ULP IQ3_S SWAR + mma.sync.m16n8k32 INT8 Tensor Core fused MoE prefill kernels (independent run_gu / run_dn for cached by_at path, plus run_gu / run_dn_scatter fused weighted atomicAdd scatter in cuda_moe_rows_agg; always inactive on HIP/Metal/SYCL/<sm_80; engine/src/poly/moe_iq3s_tc.cu). Default ON on verified sm120-8g-wddm-32g and sm89-24g-linux-resident under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -50210,9 +50277,9 @@
    "since": null,
    "last_commit": null,
    "last_date": null,
-   "status": "research",
+   "status": "rollback",
    "owner": "cuda/poly",
-   "note": "Default OFF (0); set =1/true/on/yes on single-card CUDA to park/restore full Qwen4 KV rows directly via externally-owned flat pinned host buffers from PinnedParkPool instead of chunked row-ring copies (falls back cleanly when disabled, over budget, or unsupported; engine/src/poly/engine.cpp, qwen4.cpp, conversations.hpp).",
+   "note": "Park/restore full Qwen4 KV rows directly via externally-owned flat pinned host buffers from PinnedParkPool instead of chunked row-ring copies on single-card CUDA (falls back cleanly when disabled, over budget, or unsupported; engine/src/poly/engine.cpp, qwen4.cpp, conversations.hpp). Default ON on verified sm89-24g-linux-resident (>= 32 GiB host RAM) under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -50243,9 +50310,9 @@
    "since": null,
    "last_commit": null,
    "last_date": null,
-   "status": "research",
+   "status": "rollback",
    "owner": "cuda/poly",
-   "note": "Optional per-engine PinnedParkPool pinned host arena budget override in MiB for STRATA_POLY_CUDA_PINNED_PARK=1 (0/unset=use engine default budget min(park_mib, 4096); positive values clamped to [1, 131072] MiB; invalid/negative values fail closed; engine/src/poly/engine.cpp).",
+   "note": "Optional per-engine PinnedParkPool pinned host arena budget override in MiB for STRATA_POLY_CUDA_PINNED_PARK (0/unset=use engine default budget min(park_mib, 4096), capped to 1024 MiB when auto-promoted on verified sm89-24g-linux-resident >= 32 GiB host RAM under STRATA_CUDA_AUTOTUNE; positive values clamped to [1, 131072] MiB; invalid/negative values fail closed; engine/src/poly/engine.cpp).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -55880,6 +55947,39 @@
    "status": "rollback",
    "owner": "poly",
    "note": "Blackwell sm_120 TMA BK=64 q8_planes INT8 Tensor Core GEMM. Default ON on verified sm120-8g-wddm-32g under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_QSA_GATHER_EPOCH_REUSE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/qwen4_hk_prefill.hpp",
+     "line": 187,
+     "backend": "cuda-hip",
+     "fn": "parse_optional_bool_env"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "rollback",
+   "owner": "poly",
+   "note": "0-ULP cross-pack QSA gather staging epoch reuse across consecutive packs of the same (seq, layer) during Window-Outer prefill (gated on q4_row == 0 for q8_0/nvfp4/f16 KV). Default ON on verified sm120-8g-wddm-32g under STRATA_CUDA_AUTOTUNE; opt-in on other tiers. Set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back.",
    "retire_after": "",
    "retired_in": ""
   },

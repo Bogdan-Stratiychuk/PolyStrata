@@ -713,6 +713,15 @@ public:
         uint8_t* state;
     };
     int max_read() const { return read_rows_; }
+    /// Preferred per-sequence token alignment for opt-in multi-wave BCO slicing (matches active CUDA
+    /// Window-Outer budget when enabled, else `max_rows()`).
+    int bco_wave_align() const noexcept {
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+        return cuda_agg_win_outer_cap_ > 0 ? cuda_agg_win_outer_cap_ : rows_;
+#else
+        return rows_;
+#endif
+    }
     /// `turn`, when given, is asked each time the read's tokens are through one more layer (or, where the read
     /// is its calls one by one, through one more call), with how many of how many that is.  False gives the read
     /// up: read() returns false, and what the engine holds from pos() on is spoiled, its recurrent state and a
@@ -1146,6 +1155,7 @@ public:
     /// Configure the per-engine PinnedParkPool default budget cap (MiB; <= 0 disables unless env overrides).
     void set_pinned_park_budget_mib(int64_t park_mib) noexcept;
     /// Opt-in single-card CUDA flat pinned park API (default: unsupported).
+    virtual bool supports_pinned_park() const noexcept { return false; }
     virtual size_t pinned_park_flat_bytes(int64_t first, int64_t n) const {
         (void) first;
         (void) n;
@@ -3495,6 +3505,7 @@ protected:
     /// (lend_give()).  False where it cannot be mapped (no VMM, split cards, a full card).
     bool lend_map(Mapped& m, size_t bytes, size_t most, const char* what);
     void lend_give();
+    virtual void on_lend_give() noexcept {}
     std::vector<Mapped*> lent_maps_;
     size_t lend_cut_ = 0;
     HostResBuffer h_res_buf_; ///< read()'s host residual rows: pinned first, pageable fallback when pinning fails
@@ -4142,6 +4153,7 @@ protected:
     Mapped cuda_agg_map_{};                       ///< temporary VMM loan buffer, unmapped by cuda_agg_give() / end_read()
     bool cuda_agg_lent_ = false;
     size_t cuda_agg_cut_ = 0;
+    int cuda_agg_last_wins_ = 0;
     CudaAggVramLayout cuda_agg_layout_{};
     float* cuda_agg_r_ = nullptr;
     uint8_t* cuda_agg_xq_ = nullptr;
