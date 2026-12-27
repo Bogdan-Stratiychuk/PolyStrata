@@ -5,7 +5,7 @@ mod api;
 
 use eframe::egui::{self, vec2, Color32, CornerRadius, FontFamily, FontId, RichText, Sense, Stroke};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,6 +39,60 @@ struct Live {
     metrics: Value,
     status: Value,
     speed: VecDeque<f32>,
+    read: Span,
+    write: Span,
+    seen: HashSet<String>,
+}
+
+/// Lowest, average and highest speed over the requests seen since the launcher opened.
+#[derive(Default)]
+struct Span {
+    min: f64,
+    max: f64,
+    sum: f64,
+    n: u32,
+}
+
+impl Span {
+    fn add(&mut self, v: f64) {
+        self.min = if self.n == 0 { v } else { self.min.min(v) };
+        self.max = self.max.max(v);
+        self.sum += v;
+        self.n += 1;
+    }
+
+    fn text(&self) -> String {
+        if self.n == 0 {
+            return "мін —   сер —   макс —".into();
+        }
+        format!("мін {:.0}   сер {:.0}   макс {:.0}", self.min, self.sum / self.n as f64, self.max)
+    }
+}
+
+// shorter requests measure the start-up delay, not the speed
+const MIN_READ: f64 = 256.0;
+const MIN_WRITE: f64 = 16.0;
+
+fn read_rate(request: &Value) -> Option<f64> {
+    let (tokens, ms) = request["prompt_read"].as_f64().zip(request["prompt_ms"].as_f64())?;
+    (ms > 0.0).then(|| tokens / ms * 1000.0)
+}
+
+impl Live {
+    fn record(&mut self, requests: &Value) {
+        for r in requests.as_array().into_iter().flatten() {
+            let Some(id) = r["id"].as_str() else { continue };
+            if !self.seen.insert(id.into()) {
+                continue;
+            }
+            if let Some(v) = read_rate(r).filter(|_| r["prompt_read"].as_f64() >= Some(MIN_READ)) {
+                self.read.add(v);
+            }
+            if let Some(v) = r["decode_tok_s"].as_f64().filter(|_| r["output_tokens"].as_f64() >= Some(MIN_WRITE)) {
+                self.write.add(v);
+            }
+        }
+    }
 }
 
 struct Message {
@@ -85,6 +139,9 @@ fn poll(ctx: egui::Context, live: Arc<Mutex<Live>>, port: Arc<AtomicU16>) {
             let mut live = live.lock().unwrap();
             let was_up = live.up;
             live.up = metrics.is_some();
+            if let Some(m) = &metrics {
+                live.record(&m["requests"]);
+            }
             let metrics = metrics.unwrap_or(Value::Null);
             let status = status.unwrap_or(Value::Null);
             if live.up {
@@ -169,6 +226,32 @@ fn muted(text: impl Into<String>) -> RichText {
 
 fn number(value: Option<f64>, unit: &str) -> String {
     value.map(|v| format!("{v:.0}{unit}")).unwrap_or_else(|| "—".into())
+}
+
+/// One load figure: a percentage, its bar and what is behind it.
+fn gauge(ui: &mut egui::Ui, label: &str, percent: Option<f64>, detail: String) {
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(muted(label));
+        ui.label(RichText::new(number(percent, "%")).size(24.0));
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+        ui.painter().rect_filled(bar, 2.0, RAISED);
+        let share = (percent.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0) as f32;
+        ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, vec2(bar.width() * share, 4.0)), 2.0, ACCENT);
+        ui.add(egui::Label::new(muted(detail)).truncate());
+    });
+}
+
+fn speed_card(ui: &mut egui::Ui, label: &str, now: Option<f64>, span: &Span) {
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(muted(label));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(number(now, "")).size(32.0));
+            ui.label(muted("ток/с зараз"));
+        });
+        ui.label(RichText::new(span.text()).monospace().color(SECOND));
+    });
 }
 
 /// The signature: what the model is doing right now.
@@ -371,34 +454,69 @@ impl App {
             ui.label("Сервер не відповідає. Запустіть модель на вкладці «Моделі».");
             return;
         }
-        let engine = &live.metrics["engine"];
-        let details = &live.status["bottleneck"]["details"];
+        let m = &live.metrics;
+        let (now, hw, engine) = (&m["live"], &m["hardware"], &m["engine"]);
+        let state = now["state"].as_str().unwrap_or("");
+        let count = |v: &Value| number(v.as_f64(), "");
+        ui.label(RichText::new(match state {
+            "reading" => format!("Читає запит: {} з {} токенів, {}", count(&now["prompt_read"]), count(&now["prompt_total"]), number(now["elapsed_s"].as_f64(), " с")),
+            "generating" => format!("Пише відповідь: {} з {} токенів, {}", count(&now["generated"]), count(&now["max_tokens"]), number(now["elapsed_s"].as_f64(), " с")),
+            _ => "Вільна, чекає на запит".into(),
+        }).color(SECOND));
+        ui.columns(2, |c| {
+            speed_card(&mut c[0], "Читання", now["prefill_tok_s_mean"].as_f64().filter(|_| state == "reading"), &live.read);
+            speed_card(&mut c[1], "Письмо", now["tok_s"].as_f64(), &live.write);
+        });
+        ui.label(muted(format!("Мін, сер і макс: за запитами з часу відкриття лончера, читання від {MIN_READ:.0} нових токенів, відповіді від {MIN_WRITE:.0}.")));
+
+        let gb = |v: &Value| v.as_f64().map(|b| b / 1_073_741_824.0);
+        let share = |used: &str, total: &str| hw[used].as_f64().zip(hw[total].as_f64()).filter(|(_, t)| *t > 0.0).map(|(u, t)| u / t * 100.0);
+        let of = |used: &str, total: &str| gb(&hw[used]).zip(gb(&hw[total])).map(|(u, t)| format!("{u:.1} з {t:.1} ГБ")).unwrap_or_else(|| "—".into());
+        ui.columns(4, |c| {
+            gauge(&mut c[0], "Процесор", hw["cpu"].as_f64(), format!("{} потоків", count(&m["hardware_static"]["threads"])));
+            gauge(&mut c[1], "Відеокарта", hw["gpu_util"].as_f64(), format!("{}, {}", number(hw["gpu_temp"].as_f64(), " °C"), number(hw["gpu_power"].as_f64(), " Вт")));
+            gauge(&mut c[2], "Оперативна пам'ять", share("ram_used", "ram_total"), of("ram_used", "ram_total"));
+            gauge(&mut c[3], "Відеопам'ять", share("gpu_mem_used", "gpu_mem_total"), of("gpu_mem_used", "gpu_mem_total"));
+        });
+
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{:.0}", live.speed.back().copied().unwrap_or(0.0))).size(32.0));
-                ui.label(muted("токенів за секунду, останні 2 хвилини"));
-            });
+            ui.label(muted("Письмо, ток/с за останні 2 хвилини"));
             chart(ui, &live.speed);
         });
-        ui.columns(4, |columns| {
-            for (ui, (label, value)) in columns.iter_mut().zip([
-                ("Вільна відеопам'ять", number(engine["vram_free_mib"].as_f64(), " МіБ")),
-                ("Зайнято RAM", number(details["ram_pct"].as_f64(), "%")),
-                ("Навантаження GPU", number(details["gpu_util"].as_f64(), "%")),
-                ("Експертів у VRAM", number(engine["expert_slots"].as_f64(), "")),
-            ]) {
-                card().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+
+        let totals = &m["totals"];
+        let last = &m["requests"][0];
+        let percent = |part: Option<f64>, whole: Option<f64>| number(part.zip(whole).filter(|(_, w)| *w > 0.0).map(|(p, w)| p / w * 100.0), "%");
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label("Рушій");
+            egui::Grid::new("engine").num_columns(4).spacing(vec2(24.0, 4.0)).show(ui, |ui| {
+                for (i, (label, value)) in [
+                    ("Запитів", count(&totals["requests"])),
+                    ("Токенів на вхід", count(&totals["prompt_tokens"])),
+                    ("Токенів у відповідях", count(&totals["output_tokens"])),
+                    ("Взято з кешу", percent(totals["reused"].as_f64(), totals["prompt_tokens"].as_f64())),
+                    ("Влучання кешу експертів", number(last["hit_rate"].as_f64().map(|h| h * 100.0), "%")),
+                    ("Прийнято чернеток", percent(totals["drafts_accepted"].as_f64(), totals["drafts_offered"].as_f64())),
+                    ("Експертів у VRAM", count(&engine["expert_slots"])),
+                    ("Читання з диска", number(hw["disk_read_mb"].as_f64(), " МБ/с")),
+                    ("PCIe на карту", number(hw["gpu_pcie_rx_mb"].as_f64(), " МБ/с")),
+                    ("Контекст", number(engine["max_context"].as_f64().map(|c| c / 1024.0), "K")),
+                ].into_iter().enumerate() {
                     ui.label(muted(label));
-                    ui.label(RichText::new(value).size(20.0));
-                });
+                    ui.label(RichText::new(value).monospace());
+                    if i % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+            });
+            let severity = m["bottleneck"]["severity"].as_str().unwrap_or("ok");
+            if let Some(summary) = m["bottleneck"]["summary"].as_str().filter(|_| severity != "ok") {
+                ui.label(RichText::new(summary).color(SECOND));
             }
         });
-        let idle = live.status["bottleneck"]["code"] == "idle";
-        if let Some(summary) = if idle { Some("Вільна, чекає на запит") } else { live.status["bottleneck"]["summary"].as_str() } {
-            ui.label(RichText::new(summary).color(SECOND));
-        }
+
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label("Останні запити");
@@ -407,14 +525,13 @@ impl App {
                     ui.label(muted(head));
                 }
                 ui.end_row();
-                for r in live.metrics["requests"].as_array().into_iter().flatten().take(8) {
-                    let read = r["prompt_read"].as_f64().zip(r["prompt_ms"].as_f64()).filter(|(_, ms)| *ms > 0.0).map(|(n, ms)| n / ms * 1000.0);
+                for r in m["requests"].as_array().into_iter().flatten().take(8) {
                     for cell in [
-                        number(r["prompt_tokens"].as_f64(), ""),
-                        number(r["reused"].as_f64(), ""),
-                        number(r["output_tokens"].as_f64(), ""),
-                        number(read, ""),
-                        number(r["decode_tok_s"].as_f64(), ""),
+                        count(&r["prompt_tokens"]),
+                        count(&r["reused"]),
+                        count(&r["output_tokens"]),
+                        number(read_rate(r), ""),
+                        count(&r["decode_tok_s"]),
                         r["first_engine_token_s"].as_f64().map(|s| format!("{s:.1} с")).unwrap_or_else(|| "—".into()),
                     ] {
                         ui.label(RichText::new(cell).monospace());
@@ -633,6 +750,24 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.server = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speeds_are_tracked_once_per_request() {
+        let mut live = Live::default();
+        let requests = json!([
+            {"id": "a", "prompt_read": 1000, "prompt_ms": 500.0, "output_tokens": 100, "decode_tok_s": 80.0},
+            {"id": "b", "prompt_read": 20, "prompt_ms": 500.0, "output_tokens": 100, "decode_tok_s": 60.0},
+        ]);
+        live.record(&requests);
+        live.record(&requests);
+        assert_eq!((live.read.n, live.read.max), (1, 2000.0));
+        assert_eq!(live.write.text(), "мін 60   сер 70   макс 80");
     }
 }
 
