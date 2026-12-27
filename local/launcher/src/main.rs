@@ -464,8 +464,8 @@ impl App {
             _ => "Вільна, чекає на запит".into(),
         }).color(SECOND));
         ui.columns(2, |c| {
-            speed_card(&mut c[0], "Читання", now["prefill_tok_s_mean"].as_f64().filter(|_| state == "reading"), &live.read);
-            speed_card(&mut c[1], "Письмо", now["tok_s"].as_f64(), &live.write);
+            speed_card(&mut c[0], "Письмо", now["tok_s"].as_f64(), &live.write);
+            speed_card(&mut c[1], "Читання", now["prefill_tok_s_mean"].as_f64().filter(|_| state == "reading"), &live.read);
         });
         ui.label(muted(format!("Мін, сер і макс: за запитами з часу відкриття лончера, читання від {MIN_READ:.0} нових токенів, відповіді від {MIN_WRITE:.0}.")));
 
@@ -521,7 +521,7 @@ impl App {
             ui.set_width(ui.available_width());
             ui.label("Останні запити");
             egui::Grid::new("requests").num_columns(6).spacing(vec2(24.0, 4.0)).show(ui, |ui| {
-                for head in ["Вхід", "З кешу", "Відповідь", "Читання, ток/с", "Письмо, ток/с", "Перший токен"] {
+                for head in ["Вхід", "З кешу", "Відповідь", "Письмо, ток/с", "Читання, ток/с", "Перший токен"] {
                     ui.label(muted(head));
                 }
                 ui.end_row();
@@ -530,8 +530,8 @@ impl App {
                         count(&r["prompt_tokens"]),
                         count(&r["reused"]),
                         count(&r["output_tokens"]),
-                        number(read_rate(r), ""),
                         count(&r["decode_tok_s"]),
+                        number(read_rate(r), ""),
                         r["first_engine_token_s"].as_f64().map(|s| format!("{s:.1} с")).unwrap_or_else(|| "—".into()),
                     ] {
                         ui.label(RichText::new(cell).monospace());
